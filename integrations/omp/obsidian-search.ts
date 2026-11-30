@@ -1,5 +1,8 @@
-import { Text } from "@oh-my-pi/pi-tui";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+
+const text = (s: string) => ({ render: () => s.split("\n") });
 
 type Hit = {
   path: string;
@@ -21,8 +24,11 @@ type SearchDetails = {
 // Environment:
 //   OSB_BIN, OSB_INDEX_PATH   osb executable and index directory (required)
 //   OSB_LIMIT                 hits to return, default 3
-//   OSB_REWRITE_MODEL         when set, a helper model turns the query into search terms first (arm C)
-//   OSB_HELPER_SESSION_DIR, OSB_OMP_CONFIG   where the helper's session is logged, and its config overlay
+//   OSB_REWRITE_MODEL         helper model that turns the query into search terms first, default
+//                             anthropic/claude-haiku-5-5; set to "off" to search with the agent's own words
+//   OSB_HELPER_SESSION_DIR, OSB_OMP_CONFIG   helper session log and config overlay, default to
+//                             helper-sessions/ and helper.yml next to the index directory
+const DEFAULT_REWRITE_MODEL = "anthropic/claude-haiku-5-5";
 const REWRITE_PROMPT =
   "Turn the user's question into a keyword query for a BM25 search over their personal research notes. " +
   "Keep every distinctive word from the question exactly as written: names, numbers, dates and technical terms. " +
@@ -32,17 +38,24 @@ const REWRITE_PROMPT =
 
 export default function (pi: ExtensionAPI) {
   const z = pi.zod;
-  const rewriteModel = process.env.OSB_REWRITE_MODEL;
+  // "off" turns the rewrite off; unset uses the default helper model.
+  const rewriteSetting = process.env.OSB_REWRITE_MODEL ?? DEFAULT_REWRITE_MODEL;
+  const rewriteModel = rewriteSetting === "off" ? undefined : rewriteSetting;
 
   async function rewrite(
     question: string,
+    index: string,
     signal?: AbortSignal,
   ): Promise<string> {
-    const sessionDir = process.env.OSB_HELPER_SESSION_DIR;
-    const config = process.env.OSB_OMP_CONFIG;
-    if (!rewriteModel || !sessionDir || !config) {
-      throw new Error(
-        "OSB_REWRITE_MODEL, OSB_HELPER_SESSION_DIR and OSB_OMP_CONFIG must be set",
+    const sessionDir =
+      process.env.OSB_HELPER_SESSION_DIR ?? join(dirname(index), "helper-sessions");
+    const config = process.env.OSB_OMP_CONFIG ?? join(dirname(index), "helper.yml");
+    if (!process.env.OSB_OMP_CONFIG) {
+      await mkdir(dirname(config), { recursive: true });
+      await writeFile(config, 'memory:\n  backend: "off"\n', { flag: "wx" }).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== "EEXIST") throw error;
+        },
       );
     }
     const result = await pi.exec(
@@ -110,7 +123,7 @@ export default function (pi: ExtensionAPI) {
         throw new Error("OSB_BIN and OSB_INDEX_PATH must be set");
       const limit = process.env.OSB_LIMIT ?? "3";
       const terms = rewriteModel
-        ? await rewrite(params.query, signal)
+        ? await rewrite(params.query, index, signal)
         : params.query;
       const started = performance.now();
       const result = await pi.exec(
@@ -137,8 +150,8 @@ export default function (pi: ExtensionAPI) {
       };
     },
     renderCall(args, _options, theme) {
-      const title = theme.fg("toolTitle", theme.bold("Obsidian search"));
-      return new Text(`${title} ${theme.fg("accent", args.query ?? "")}`, 0, 0);
+      const title = theme.fg("accent", theme.bold("osb search"));
+      return text(`${title} ${args.query ?? ""}`);
     },
     renderResult(result, options, theme) {
       const details = result.details as SearchDetails | undefined;
@@ -146,14 +159,16 @@ export default function (pi: ExtensionAPI) {
         const message = result.content
           .map((part) => (part.type === "text" ? part.text : ""))
           .join("");
-        return new Text(theme.fg("error", message), 0, 0);
+        return text(theme.fg("error", message));
       }
       const { hits, terms, query, searchMs } = details;
       const files = new Set(hits.map((hit) => hit.path)).size;
       const lines = [
         theme.fg("muted", `${hits.length} hits · ${files} files · ${searchMs} ms`),
       ];
-      if (terms !== query) lines.push(theme.fg("muted", `terms: ${terms}`));
+      lines.push(
+        theme.fg("muted", terms === query ? "searched as-is (no rewrite)" : `rewritten: ${terms}`),
+      );
       hits.forEach((hit, i) => {
         const branch = i === hits.length - 1 ? "└─" : "├─";
         const where = `#${hit.heading} L${hit.start_line}-${hit.end_line}`;
@@ -163,7 +178,7 @@ export default function (pi: ExtensionAPI) {
           lines.push(theme.fg("muted", `│   ${excerpt}`));
         }
       });
-      return new Text(lines.join("\n"), 0, 0);
+      return text(lines.join("\n"));
     },
   });
 }
