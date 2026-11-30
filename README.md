@@ -66,6 +66,7 @@ Plain terms use `OR`, and sections that match more terms rank higher; prefix a t
 ## Use it in an OMP session
 
 `integrations/omp/obsidian-search.ts` registers an `obsidian_search` tool that calls `osb search`.
+
 Load it for one session, so your normal OMP setup does not change:
 
 ```sh
@@ -73,18 +74,33 @@ OSB_BIN="$PWD/target/release/osb" OSB_INDEX_PATH="$OSB_INDEX_PATH" \
   omp -e integrations/omp/obsidian-search.ts
 ```
 
+To load it in every session, link it into OMP's extensions folder:
+
+1. Build the executable and the index first.
+2. Add `OSB_BIN` (the full path to `target/release/osb`) and `OSB_INDEX_PATH` to your shell profile, for example `~/.zshrc`.
+3. Link the file: `ln -s "$PWD/integrations/omp/obsidian-search.ts" ~/.omp/agent/extensions/obsidian-search.ts`
+4. Open a new terminal and restart `omp`.
+
+The link follows edits to the file in this repository, and it breaks if you move or delete the repository.
+A running shell does not re-read your profile, so `omp` started from an old shell fails with `OSB_BIN and OSB_INDEX_PATH must be set`.
+
 The tool returns the top 3 hits by default; set `OSB_LIMIT` to change that.
-Query rewriting needs three more variables:
-
-- `OSB_REWRITE_MODEL`: the helper model, for example `anthropic/claude-haiku-5-5`.
-- `OSB_HELPER_SESSION_DIR`: where the helper's session log goes.
-- `OSB_OMP_CONFIG`: an OMP config overlay file for the helper. A minimal one that keeps the helper stateless is `memory: {backend: "off"}`.
-
-With all three set, a helper model turns each request into search terms before the search runs.
-The helper prompt is `REWRITE_PROMPT` at the top of the adapter. It keeps the question's own words and adds at most four synonyms.
-Without `OSB_REWRITE_MODEL` the tool searches with the agent's own words, and setting it without the other two makes every search fail with an error.
-You must build the executable and the index before the first search.
 The tool never changes the index, so run `osb sync` to pick up new and edited notes.
+
+By default a helper model turns each request into search terms before the search runs.
+The tool view shows both sides, either `rewritten: <terms>` or `searched as-is (no rewrite)`.
+The helper prompt is `REWRITE_PROMPT` at the top of the adapter.
+It keeps the question's own words and adds at most four synonyms.
+Each search costs one extra helper call.
+If the helper call fails, the search fails with its error and does not fall back to the agent's own words.
+
+Settings, all optional:
+
+- `OSB_REWRITE_MODEL`: the helper model, default `anthropic/claude-haiku-5-5`.
+Set it to `off` to search with the agent's own words.
+- `OSB_HELPER_SESSION_DIR`: where the helper's session log goes, default `helper-sessions/` next to the index directory.
+- `OSB_OMP_CONFIG`: an OMP config overlay file for the helper.
+The default is a `helper.yml` next to the index directory, which the tool creates with `memory: {backend: "off"}` if it is missing, so the helper stays stateless.
 
 ## Privacy and limitations
 
